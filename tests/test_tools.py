@@ -5,6 +5,7 @@ from langchain_core.messages import ToolMessage
 from multi_agent_research_team.tools import (
     MAX_CHARS_PER_RESULT,
     ddgs_backend,
+    format_results,
     make_search_tool,
     tavily_backend,
 )
@@ -57,7 +58,7 @@ def test_ddgs_instable_est_reessaye_sans_que_l_agent_le_voie():
     results = ddgs_backend(client, wait_s=0)("q")
 
     assert client.calls == 3  # 2 échecs puis succès, dans le même appel
-    assert results == [{"url": "https://a.com", "title": "A", "content": "x"}]
+    assert results == [{"url": "https://a.com", "title": "A", "content": "x", "page": "x"}]
 
 
 def test_ddgs_abandonne_apres_trois_essais():
@@ -79,7 +80,32 @@ def test_un_resultat_sans_url_est_ecarte():
 def test_les_deux_backends_normalisent_au_meme_format():
     ddgs_raw = {"href": "https://example.com/a", "title": "Titre A", "body": "x"}
     tavily_raw = {"url": "https://example.com/a", "title": "Titre A", "content": "x", "score": 0.9}
-    expected = [{"url": "https://example.com/a", "title": "Titre A", "content": "x"}]
+    expected = [{"url": "https://example.com/a", "title": "Titre A", "content": "x", "page": "x"}]
 
     assert ddgs_backend(FakeDDGS([ddgs_raw]))("q") == expected
     assert tavily_backend(FakeTavilyClient([tavily_raw]))("q") == expected
+
+
+def test_tavily_garde_la_page_entiere_a_cote_de_l_extrait():
+    raw = {"url": "https://a.com", "title": "A", "content": "extrait", "raw_content": "PAGE " * 900}
+    client = FakeTavilyClient([raw])
+
+    [source] = tavily_backend(client)("q")
+
+    assert client.kwargs["include_raw_content"] is True
+    assert source["content"] == "extrait"  # ce que voit le Chercheur
+    assert source["page"] == "PAGE " * 900  # pour le Vérificateur
+
+
+def test_page_illisible_pour_tavily_on_garde_l_extrait():
+    raw = {"url": "https://a.com", "title": "A", "content": "extrait", "raw_content": None}
+
+    [source] = tavily_backend(FakeTavilyClient([raw]))("q")
+
+    assert source["page"] == "extrait"
+
+
+def test_le_chercheur_ne_voit_jamais_la_page_entiere():
+    source = {"url": "https://a.com", "title": "A", "content": "extrait", "page": "SECRET " * 500}
+
+    assert "SECRET" not in format_results([source])

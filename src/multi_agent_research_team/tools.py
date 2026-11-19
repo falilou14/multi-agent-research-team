@@ -29,7 +29,11 @@ load_dotenv()
 
 logger = logging.getLogger(__name__)
 
-Source = dict[str, Any]  # {"url": str, "title": str, "content": str}
+# content = EXTRAIT (vu par le Chercheur) ; page = texte ENTIER (pour le
+# Vérificateur, Ch.7). Mesure du 19 nov. : l'extrait Tavily ne fait que 3 à
+# 6 % de la page (661 car. sur 17 988 pour Wikipédia EN) -- le Vérificateur
+# déclarait "non sourcé" un fait présent plus loin dans la page.
+Source = dict[str, Any]  # {"url": str, "title": str, "content": str, "page": str}
 SearchFn = Callable[[str], list[Source]]
 
 MAX_RESULTS = 5
@@ -68,7 +72,13 @@ def ddgs_backend(client: Any = None, wait_s: float = DDGS_RETRY_WAIT_S) -> Searc
                 )
                 time.sleep(wait_s * attempt)
         return [
-            {"url": r["href"], "title": r.get("title", ""), "content": r.get("body", "")}
+            # ddgs ne fournit pas la page entière : page = extrait.
+            {
+                "url": r["href"],
+                "title": r.get("title", ""),
+                "content": r.get("body", ""),
+                "page": r.get("body", ""),
+            }  # fmt: skip
             for r in results
             # Vu en vrai : un résultat à l'URL vide. Sans URL, une source ne
             # peut être ni citée ni contrôlée par le Vérificateur (niveau 1).
@@ -89,11 +99,21 @@ def tavily_backend(client: Any = None) -> SearchFn:
         client = TavilyClient(api_key=api_key)
 
     def search(query: str) -> list[Source]:
-        response = client.search(query, max_results=MAX_RESULTS, include_usage=True)
+        # include_raw_content : la page entière, au MÊME prix (1 crédit,
+        # vérifié le 19 nov.) -- pas besoin de télécharger les pages nous-mêmes.
+        response = client.search(
+            query, max_results=MAX_RESULTS, include_usage=True, include_raw_content=True
+        )
         # Suivi de quota (palier gratuit = crédits mensuels limités).
         logger.info("Tavily usage=%s", response.get("usage"))
         return [
-            {"url": r["url"], "title": r.get("title", ""), "content": r.get("content", "")}
+            {
+                "url": r["url"],
+                "title": r.get("title", ""),
+                "content": r.get("content", ""),
+                # Page illisible pour Tavily (raw_content vide) : on garde l'extrait.
+                "page": r.get("raw_content") or r.get("content", ""),
+            }
             for r in response.get("results", [])
         ]
 

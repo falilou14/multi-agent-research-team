@@ -60,8 +60,10 @@ class FakeSearch:
 class FakeTavilyClient:
     def __init__(self, results: list[dict[str, Any]]):
         self.results = results
+        self.kwargs: dict[str, Any] = {}
 
     def search(self, query: str, **kwargs) -> dict[str, Any]:
+        self.kwargs = kwargs  # options demandées à Tavily
         return {"results": self.results, "usage": {"credits": 1}}
 
 
