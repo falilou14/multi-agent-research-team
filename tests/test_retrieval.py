@@ -1,7 +1,9 @@
 from multi_agent_research_team.retrieval import (
     BM25,
+    PassageIndex,
     chunk_text,
     clean_page,
+    rrf,
     split_sentences,
     tokenize,
 )
@@ -95,3 +97,76 @@ def test_accents_et_majuscules_sont_ignores():
 def test_aucun_mot_commun_aucun_resultat():
     # La limite de BM25 : une traduction n'a aucun mot commun avec l'original.
     assert BM25(["Une si longue lettre"]).rank("So Long a Letter") == []
+
+
+def test_rrf_le_consensus_bat_l_enthousiasme():
+    # X : 1er pour BM25, 50e pour les embeddings. Y : 3e et 4e (question du cours).
+    x, y = 100, 200
+    by_words = [x, 1, y] + list(range(2, 60))
+    by_meaning = list(range(2, 5)) + [y] + list(range(5, 50)) + [x]
+
+    assert by_words.index(x) == 0 and by_meaning.index(x) == 49
+    assert by_words.index(y) == 2 and by_meaning.index(y) == 3
+    fused = rrf([by_words, by_meaning])
+    assert fused.index(y) < fused.index(x)
+
+
+def fake_embedder(meanings):
+    """Faux modèle : chaque texte est rattaché à un 'sens' (axe), sans réseau."""
+    import numpy as np
+
+    axes = sorted(set(meanings.values()))
+
+    def embed(texts):
+        vectors = np.zeros((len(texts), len(axes)))
+        for row, text in enumerate(texts):
+            vectors[row, axes.index(meanings[text])] = 1.0
+        return vectors
+
+    return embed
+
+
+def test_l_hybride_remonte_dans_le_top_k_une_preuve_dans_une_autre_langue():
+    # Le cas DIFFICILE : aucun chiffre ni nom propre en commun. (Avec "1979"
+    # dans l'affirmation, BM25 trouvait déjà la preuve : un chiffre est rare
+    # -- IDF élevé -- et identique dans toutes les langues. 2e essai du test.)
+    # Sans "à" : sans accent il devient "a", l'article anglais -- un faux ami
+    # créé par notre normalisation (3e essai du test). Sans gravité ("a" est
+    # partout, IDF quasi nul), mais il faussait la démonstration.
+    proof = "Le roman prend la forme d'une lettre écrite pour une amie."
+    distractors = [
+        "The novel was first studied in many schools.",
+        "The novel was adapted for the screen.",
+        "The book is often written about in reviews.",
+        "The novel is a classic of the literature of the region.",
+        "The author was a teacher before writing the book.",
+        "The book was the first winner of the award.",
+    ]
+    passages = distractors + [proof]
+    claim = "The book is written as a letter to a friend."
+    meanings = {p: "autre" for p in distractors} | {proof: "forme", claim: "forme"}
+    index = PassageIndex(passages, fake_embedder(meanings))
+
+    # BM25 seul : aucun mot commun, la preuve n'est même pas classée.
+    assert len(passages) - 1 not in index.bm25.rank(claim)
+    # Avec le sens, elle entre dans les passages montrés au Vérificateur
+    # grâce à la place réservée au n°1 de chaque chercheur. (RRF seul la
+    # perdait contre 4 passages anglais vus par les deux chercheurs.)
+    assert proof in index.search(claim)
+
+
+def test_index_vide():
+    assert PassageIndex([], fake_embedder({})).search("q") == []
+
+
+def test_le_numero_un_de_chaque_chercheur_a_une_place_reservee():
+    passages = [f"The book chapter {i} is about the novel." for i in range(10)]
+    passages.append("Texte en français sans aucun mot commun.")
+    meanings = {p: "autre" for p in passages[:-1]} | {passages[-1]: "x", "q x": "x"}
+    meanings["The book novel"] = "x"
+    index = PassageIndex(passages, fake_embedder(meanings))
+
+    found = index.search("The book novel", top_k=2)
+
+    assert passages[-1] in found  # n°1 du sens, invisible pour les mots
+    assert found[0] == passages[index.bm25.rank("The book novel")[0]]  # n°1 des mots

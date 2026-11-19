@@ -10,7 +10,7 @@ on retrouve les passages pertinents et on ne montre QU'EUX au juge (pas la
 page entière : coût, et les petits modèles lisent mal le milieu des longs
 textes -- "lost in the middle").
 
-Étape 1 de ce module : le découpage.
+Étapes : découpage -> BM25 (mots) + embeddings (sens) -> fusion RRF.
 """
 
 from __future__ import annotations
@@ -18,7 +18,12 @@ from __future__ import annotations
 import math
 import re
 import unicodedata
-from collections import Counter
+from collections import Counter, defaultdict
+from collections.abc import Callable
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    import numpy as np
 
 CHUNK_CHARS = 500
 
@@ -140,3 +145,89 @@ class BM25:
         """Indices des passages, du plus pertinent au moins pertinent (score > 0)."""
         scores = self.scores(query)
         return sorted((i for i, s in enumerate(scores) if s > 0), key=lambda i: -scores[i])
+
+
+# --- Étape 3 : recherche par le sens (embeddings) et fusion (RRF) ---------
+
+# Fonction textes -> vecteurs NORMALISÉS (une ligne par texte). Injectée,
+# comme le LLM : les tests passent un faux modèle, la CI ne télécharge rien.
+Embedder = Callable[[list[str]], "np.ndarray"]
+
+# Choix du 19 nov. : modèle LOCAL (gratuit, hors ligne, pas de quota ni de
+# 503 -- 8 % de pannes Gemini mesurées le même jour) plutôt que l'API
+# d'embeddings Gemini. Multilingue (~50 langues), 0,22 Go. Limite : il ne lit
+# que 128 tokens (~450-500 caractères en français) ; la fin d'un passage peut
+# être ignorée par les embeddings -- pas par BM25.
+EMBEDDING_MODEL = "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2"
+
+RRF_K = 60  # valeur standard (Cormack et al., 2009)
+TOP_K = 4
+# Chaque classement est tronqué avant la fusion : un passage 150e pour le
+# sens ne doit pas ramasser de points pour ça (cf. PassageIndex.search).
+CANDIDATES = 20
+
+
+def fastembed_embedder(model_name: str = EMBEDDING_MODEL) -> Embedder:
+    """Le vrai modèle, chargé UNE fois (13 s au 1er lancement, téléchargement compris)."""
+    import numpy as np
+    from fastembed import TextEmbedding
+
+    model = TextEmbedding(model_name)
+
+    def embed(texts: list[str]) -> np.ndarray:
+        vectors = np.array(list(model.embed(texts)))
+        return vectors / np.linalg.norm(vectors, axis=1, keepdims=True)
+
+    return embed
+
+
+def rrf(rankings: list[list[int]], k: int = RRF_K) -> list[int]:
+    """
+    Reciprocal Rank Fusion : chaque classement donne 1 / (k + rang) points.
+    On additionne des RANGS, pas des scores : un score BM25 (12,7) et une
+    similarité (0,83) ne sont pas sur la même échelle. k=60 aplatit l'écart
+    entre les premières places : le CONSENSUS des deux chercheurs l'emporte
+    sur l'enthousiasme d'un seul.
+    """
+    points: dict[int, float] = defaultdict(float)
+    for ranking in rankings:
+        for rank, index in enumerate(ranking, start=1):
+            points[index] += 1 / (k + rank)
+    return sorted(points, key=lambda i: -points[i])
+
+
+class PassageIndex:
+    """
+    Les passages des pages citées, interrogeables par affirmation. En mémoire
+    et jetable : quelques centaines de vecteurs comparés en ~1 ms par numpy.
+    Ni base vectorielle ni FAISS : utiles pour des millions de vecteurs ou un
+    stockage durable, pas pour une pile jetée après chaque question.
+    """
+
+    def __init__(self, passages: list[str], embed: Embedder):
+        self.passages = passages
+        self.bm25 = BM25(passages)
+        self.embed = embed
+        self.vectors = embed(passages) if passages else None
+
+    def search(self, query: str, top_k: int = TOP_K) -> list[str]:
+        """
+        Défaut trouvé par un test (20 nov.) : RRF seul, un passage vu par UN
+        seul chercheur perd contre TOUT passage vu par les deux, même mal
+        classé (1/61 = 0,016 contre 1/66 + 1/67 = 0,030). Or c'est le cas
+        cross-langue : la preuve française, invisible pour BM25, était
+        toujours battue par des passages anglais hors sujet. D'où :
+          1. classements tronqués à CANDIDATES avant la fusion ;
+          2. une place RÉSERVÉE au n°1 de chaque chercheur ;
+          3. RRF ordonne le reste.
+        """
+        if not self.passages:
+            return []
+        by_words = self.bm25.rank(query)[:CANDIDATES]
+        # Produit scalaire de vecteurs normalisés = similarité cosinus.
+        similarities = self.vectors @ self.embed([query])[0]
+        by_meaning = sorted(range(len(self.passages)), key=lambda i: -similarities[i])
+        by_meaning = by_meaning[:CANDIDATES]
+        reserved = [ranking[0] for ranking in (by_words, by_meaning) if ranking]
+        chosen = list(dict.fromkeys(reserved + rrf([by_words, by_meaning])))  # sans doublon
+        return [self.passages[i] for i in chosen[:top_k]]

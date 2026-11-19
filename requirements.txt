@@ -27,3 +27,9 @@ langsmith
 # auto sur /docs, streaming natif. uvicorn = le serveur qui l'exécute.
 fastapi
 uvicorn
+
+# RAG hybride du Vérificateur (Ch.7) -- embeddings LOCAUX (gratuit, hors
+# ligne, pas de quota) via ONNX Runtime, sans PyTorch (~50 Mo au lieu de
+# plus de 1 Go). Le modèle (0,22 Go) se télécharge au 1er usage ; les tests
+# injectent un faux modèle et ne le chargent jamais. Apporte numpy.
+fastembed
