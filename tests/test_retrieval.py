@@ -1,4 +1,10 @@
-from multi_agent_research_team.retrieval import chunk_text, clean_page, split_sentences
+from multi_agent_research_team.retrieval import (
+    BM25,
+    chunk_text,
+    clean_page,
+    split_sentences,
+    tokenize,
+)
 
 
 def test_decoupe_en_phrases_y_compris_les_sauts_de_ligne():
@@ -55,3 +61,37 @@ def test_nettoyage_garde_le_texte_des_liens_et_jette_les_urls():
     raw = '| Lieu | [Dakar](https://fr.wikipedia.org/wiki/Dakar "Dakar") | ![logo](https://x.org/a.png)'
 
     assert clean_page(raw) == "| Lieu | Dakar | logo"
+
+
+# Comme une vraie page sur le livre : le titre revient PARTOUT. L'IDF est
+# relatif à la collection -- dans un corpus où le titre n'apparaît qu'une
+# fois, "une si longue" serait aussi rare que "1979" (1er essai de ce test).
+PASSAGES = [
+    "Une si longue lettre est un roman épistolaire en français.",
+    "Dans Une si longue lettre, Ramatoulaye écrit à son amie en exil.",
+    "Le roman de Mariama Bâ paraît en 1979 aux Nouvelles Éditions africaines.",
+    "Une si longue lettre est traduit en anglais sous le titre So Long a Letter.",
+    "Une si longue lettre est étudiée en classe au Sénégal.",
+]
+
+
+def test_un_mot_rare_pese_plus_qu_un_mot_present_partout():
+    bm25 = BM25(PASSAGES)
+
+    assert bm25.idf["1979"] > bm25.idf["lettre"] > bm25.idf["en"]
+
+
+def test_bm25_retrouve_le_passage_de_la_date():
+    bm25 = BM25(PASSAGES)
+
+    assert bm25.rank("Mariama Bâ publie Une si longue lettre en 1979")[0] == 2
+
+
+def test_accents_et_majuscules_sont_ignores():
+    assert tokenize("Mariama BÂ, Sénégal") == ["mariama", "ba", "senegal"]
+    assert BM25(PASSAGES).rank("mariama ba")[0] == 2
+
+
+def test_aucun_mot_commun_aucun_resultat():
+    # La limite de BM25 : une traduction n'a aucun mot commun avec l'original.
+    assert BM25(["Une si longue lettre"]).rank("So Long a Letter") == []
