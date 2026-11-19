@@ -167,7 +167,7 @@
   .status .icon { font-size: 1.1rem; line-height: 1.3; }
   .status.approved { background: var(--ok-soft); color: var(--ok); }
   .status.rejected, .status.unverified { background: var(--warn-soft); color: var(--warn); }
-  .status.no_sources { background: var(--neutral-soft); color: var(--ink-2); }
+  .status.no_sources, .status.refused { background: var(--neutral-soft); color: var(--ink-2); }
   .status.error { background: var(--bad-soft); color: var(--bad); }
   .status span.note { color: var(--ink-2); opacity: .85; }
   .report { font-family: var(--serif); font-size: 1.06rem; line-height: 1.7; overflow-wrap: anywhere; }
@@ -262,6 +262,8 @@ const STATUS = {
   rejected:   ["!", "Certaines affirmations ne sont pas étayées", "Le budget de corrections est épuisé : lis ce rapport avec prudence."],
   unverified: ["!", "Non vérifié", "La vérification n'a pas pu avoir lieu (panne du Vérificateur)."],
   no_sources: ["i", "Aucune source trouvée", "Plutôt que d'inventer, l'équipe préfère ne pas répondre."],
+  refused:    ["i", "Demande refusée", "Aucune recherche n'a été lancée."],
+  unavailable:["!", "Service indisponible", "Le contrôle de la demande n'a pas pu avoir lieu : rien n'a été lancé."],
   error:      ["×", "Erreur", ""],
 };
 
@@ -452,6 +454,9 @@ function handle(ev) {
       body.append(ul);
     }
     setActive(ok ? "Finalisation…" : "Correction…");
+  } else if (ev.step === "guard") {
+    addStep("", ev.status === "refused" ? "⊘" : "!", "Contrôle de la demande",
+      ev.status === "refused" ? "refusée : contraire aux règles" : "impossible (panne)", "warn");
   } else if (ev.step === "no_sources") {
     addStep("", "∅", "Aucune source", "réponse honnête, rien d'inventé");
   } else if (ev.step === "done") {

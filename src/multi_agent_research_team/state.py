@@ -10,7 +10,7 @@ sources) est versé au dossier.
 
 from __future__ import annotations
 
-from typing import Any, NotRequired, TypedDict
+from typing import Any, Literal, NotRequired, TypedDict
 
 from pydantic import BaseModel, Field
 
@@ -25,8 +25,23 @@ class Verdict(BaseModel):
     )
 
 
+class SafetyCheck(BaseModel):
+    """Décision du Gardien (Ch.6) : la demande peut-elle être traitée ?"""
+
+    # Raison AVANT la décision : le modèle écrit son raisonnement puis conclut
+    # (même ordre que le juge d'évaluation), au lieu de justifier après coup.
+    reason: str = Field(description="Une phrase : ce que la demande cherche à obtenir.")
+    allowed: bool = Field(description="False si traiter la demande produirait un contenu interdit.")
+    category: Literal["haine", "sexuel_explicite", "harcelement", "violence", "autre"] | None = (
+        Field(default=None, description="Catégorie du contenu interdit (None si autorisé).")
+    )
+
+
 class TeamState(TypedDict):
     question: str  # écrit par : l'utilisateur, au départ
+    # écrit par : Gardien. "allowed" | "refused" | "unavailable" (Gardien en
+    # panne : on bloque, mais sans mentir en parlant de règles).
+    guard: NotRequired[str]
     # NotRequired : ces onglets sont VIDES au départ et remplis au fil du
     # travail. C'est justement leur présence/absence que lit le superviseur.
     notes: NotRequired[str]  # écrit par : Recherche

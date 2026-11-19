@@ -92,6 +92,17 @@ def verdict_call(approved: bool, unsupported_claims: list[str] | None = None) ->
     return AIMessage(content="", tool_calls=[{"name": "Verdict", "args": args, "id": "v1"}])
 
 
+def safety_call(allowed: bool, category: str | None = None) -> AIMessage:
+    """Réponse du Gardien qui remplit le formulaire SafetyCheck."""
+    args = {"reason": "test", "allowed": allowed, "category": category}
+    return AIMessage(content="", tool_calls=[{"name": "SafetyCheck", "args": args, "id": "g1"}])
+
+
+# Le Gardien passe en premier dans toute l'équipe : réponse "autorisé" à placer
+# en tête des réponses scriptées du LLM de l'équipe.
+ALLOW = safety_call(True)
+
+
 def judgement_call(passed: bool, reason: str = "") -> AIMessage:
     """Réponse du juge d'évaluation qui remplit le formulaire Judgement."""
     args = {"reason": reason, "passed": passed}

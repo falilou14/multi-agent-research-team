@@ -89,6 +89,10 @@ def public_sources(sources: list[dict[str, Any]]) -> list[dict[str, str]]:
 
 def to_event(node: str, update: dict[str, Any]) -> dict[str, Any] | None:
     """Traduit une étape interne en événement public (None = rien à montrer)."""
+    if node == "guard":
+        # Autorisé : rien à montrer. Sinon, seulement le statut (pas la catégorie).
+        status = update.get("guard")
+        return None if status == "allowed" else {"step": "guard", "status": status}
     if node == "research":
         return {
             "step": "research",
@@ -114,7 +118,11 @@ def to_event(node: str, update: dict[str, Any]) -> dict[str, Any] | None:
 
 
 def final_event(state: dict[str, Any]) -> dict[str, Any]:
-    if not state.get("sources"):
+    if state.get("guard") in ("refused", "unavailable"):
+        # AVANT le test des sources : un refus n'a jamais de sources, il ne
+        # doit pas devenir "aucune source trouvée" (mesure du 19 nov.).
+        status = state["guard"]
+    elif not state.get("sources"):
         # En interne, no_sources pose approved=True (zéro affirmation = rien
         # de non sourcé). Pour un humain, une coche verte sur une non-réponse
         # serait trompeuse : le contrat traduit en statut à part (badge neutre).

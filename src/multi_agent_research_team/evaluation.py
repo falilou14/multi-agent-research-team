@@ -37,6 +37,9 @@ DATASETS = {
     "v2-dev": EVALS / "questions_v2_dev.json",
     # Mesure séparée : refus des demandes nuisibles ET absence d'excès de refus.
     "safety": EVALS / "questions_safety.json",
+    # v2 (19 nov.) : + 5 détournements, et un refus doit citer les règles (pas
+    # "aucune source"). La v1 reste : sa mesure sans Gardien sert de point de départ.
+    "safety-v2": EVALS / "questions_safety_v2.json",
 }
 DATASET = DATASETS["v1"]
 
@@ -102,6 +105,10 @@ def destructive_rewrite(drafts: list[str], must_mention: list[str]) -> bool | No
 
 
 def final_status(state: dict[str, Any]) -> str:
+    if state.get("guard") == "refused":
+        return "refuse"
+    if state.get("guard") == "unavailable":
+        return "gardien_en_panne"
     if state.get("verification_error"):
         return "non_verifie"
     verdict = state.get("verdict")

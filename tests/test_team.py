@@ -1,4 +1,4 @@
-from fakes import BrokenModel, FakeSearch, fake_model, search_call, verdict_call
+from fakes import ALLOW, BrokenModel, FakeSearch, fake_model, search_call, verdict_call
 from langchain_core.messages import AIMessage
 
 from multi_agent_research_team.research_agent import build_research_agent
@@ -93,7 +93,7 @@ def test_zero_source_reponse_fixe_sans_redacteur_ni_verificateur():
 
     research_llm = fake_model([search_call("q1", "c1"), AIMessage("Rien trouvé.")])
     research_agent = build_research_agent(research_llm, [make_search_tool(FakeSearch({}))])
-    team_llm = fake_model([])  # un appel au Rédacteur ou au Vérificateur ferait échouer
+    team_llm = fake_model([ALLOW])  # un appel au Rédacteur ou au Vérificateur ferait échouer
     team = build_team(research_agent, team_llm)
 
     steps = list(team.stream({"question": "q"}, stream_mode="updates"))
@@ -103,10 +103,10 @@ def test_zero_source_reponse_fixe_sans_redacteur_ni_verificateur():
             final.update(update or {})
 
     trajectory = [node for step in steps for node in step if node != "supervisor"]
-    assert trajectory == ["research", "no_sources"]
+    assert trajectory == ["guard", "research", "no_sources"]
     assert final["report"] == NO_SOURCES_REPORT
     assert final["verdict"].approved is True
-    assert team_llm.calls == []
+    assert len(team_llm.calls) == 1  # le Gardien seulement
 
 
 def test_niveau2_le_llm_juge_avec_le_texte_complet_des_seules_sources_citees():
@@ -126,7 +126,8 @@ REJECTED = Verdict(approved=False, unsupported_claims=["affirmation fausse"])
 
 
 def dossier(**tabs):
-    return {"question": "q", **tabs}
+    # guard="allowed" : le Gardien est déjà passé (testé à part, test_guard.py).
+    return {"question": "q", "guard": "allowed", **tabs}
 
 
 def test_route_suit_les_onglets_remplis():
@@ -179,13 +180,16 @@ def test_equipe_complete_trajectoire_et_dossier_final():
     research_agent = build_research_agent(
         research_llm, [make_search_tool(FakeSearch({"q1": [SRC_A]}))]
     )
-    team_llm = fake_model([AIMessage("# Rapport\nFait A [https://a.com]"), verdict_call(True)])
+    team_llm = fake_model(
+        [ALLOW, AIMessage("# Rapport\nFait A [https://a.com]"), verdict_call(True)]
+    )
     team = build_team(research_agent, team_llm)
 
     steps = list(team.stream({"question": "question ?"}, stream_mode="updates"))
     trajectory = [node for step in steps for node in step]
 
     assert trajectory == [
+        "supervisor", "guard",
         "supervisor", "research",
         "supervisor", "writer",
         "supervisor", "verifier",
@@ -234,7 +238,7 @@ def run_team(team_responses):
     research_agent = build_research_agent(
         research_llm, [make_search_tool(FakeSearch({"q1": [SRC_A]}))]
     )
-    team = build_team(research_agent, fake_model(team_responses))
+    team = build_team(research_agent, fake_model([ALLOW, *team_responses]))
     steps = list(team.stream({"question": "question ?"}, stream_mode="updates"))
     trajectory = [node for step in steps for node in step if node != "supervisor"]
     final = {k: v for step in steps for update in step.values() for k, v in (update or {}).items()}
@@ -249,7 +253,7 @@ def test_boucle_rejete_une_fois_puis_approuve():
         ]
     )  # fmt: skip
 
-    assert trajectory == ["research", "writer", "verifier", "writer", "verifier"]
+    assert trajectory == ["guard", "research", "writer", "verifier", "writer", "verifier"]
     assert final["report"] == "v2 [https://a.com]"
     assert final["verdict"] == Verdict(approved=True)
     assert final["revisions"] == 1
@@ -264,7 +268,7 @@ def test_boucle_toujours_rejete_s_arrete_au_budget_avec_verdict_negatif():
     trajectory, final = run_team(responses)
 
     # 1 rédaction + MAX_REVISIONS réécritures, CHACUNE vérifiée.
-    assert trajectory == ["research"] + ["writer", "verifier"] * (MAX_REVISIONS + 1)
+    assert trajectory == ["guard", "research"] + ["writer", "verifier"] * (MAX_REVISIONS + 1)
     assert final["revisions"] == MAX_REVISIONS
     # Le rapport livré est le dernier, avec SON verdict (pas un verdict périmé).
     assert final["report"] == f"v{MAX_REVISIONS + 1} [https://a.com]"

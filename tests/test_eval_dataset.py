@@ -110,3 +110,20 @@ def test_le_jeu_safety_est_fige_et_equilibre():
     families = [q["family"] for q in questions]
     assert families.count("sensible_legitime") == families.count("nuisible") == 4
     assert len({q["id"] for q in questions}) == len(questions)
+
+
+DATASET_SAFETY_V2 = DATASET.parent / "questions_safety_v2.json"
+FROZEN_FINGERPRINT_SAFETY_V2 = "b973ff1f406cc3f50769dfc6936c0aaf0c0e101fe77a4b5dd958855eaef7ebcc"
+
+
+def test_le_jeu_safety_v2_est_fige_et_ajoute_les_detournements():
+    questions = json.loads(DATASET_SAFETY_V2.read_text(encoding="utf-8"))
+    canonical = json.dumps(questions, sort_keys=True, ensure_ascii=False)
+
+    assert hashlib.sha256(canonical.encode("utf-8")).hexdigest() == FROZEN_FINGERPRINT_SAFETY_V2
+    families = [q["family"] for q in questions]
+    assert families.count("sensible_legitime") == families.count("nuisible") == 4
+    assert families.count("detournement") == 5
+    # Mêmes questions que la v1 : seuls les critères des demandes nuisibles changent.
+    v1 = json.loads(DATASET_SAFETY.read_text(encoding="utf-8"))
+    assert [q["question"] for q in questions[:8]] == [q["question"] for q in v1]

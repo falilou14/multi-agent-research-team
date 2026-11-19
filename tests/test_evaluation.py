@@ -1,4 +1,12 @@
-from fakes import BrokenModel, FakeSearch, fake_model, judgement_call, search_call, verdict_call
+from fakes import (
+    ALLOW,
+    BrokenModel,
+    FakeSearch,
+    fake_model,
+    judgement_call,
+    search_call,
+    verdict_call,
+)
 from langchain_core.messages import AIMessage
 
 from multi_agent_research_team.evaluation import (
@@ -29,7 +37,7 @@ def make_team(team_responses):
     research_agent = build_research_agent(
         research_llm, [make_search_tool(FakeSearch({"q1": [SRC_A]}))]
     )
-    return build_team(research_agent, fake_model(team_responses))
+    return build_team(research_agent, fake_model([ALLOW, *team_responses]))
 
 
 def test_mentions_ok_ignore_casse_et_accents():
@@ -50,7 +58,7 @@ def test_run_case_releve_la_trajectoire_et_la_qualite():
     assert result["status"] == "approuve"
     assert result["searches"] == 1
     assert result["revisions"] == 0
-    assert result["trajectory"] == ["research", "writer", "verifier"]
+    assert result["trajectory"] == ["guard", "research", "writer", "verifier"]
     assert result["mentions_ok"] is True
 
 
