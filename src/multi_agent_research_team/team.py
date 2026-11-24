@@ -10,6 +10,8 @@ from __future__ import annotations
 import logging
 import re
 import unicodedata
+from functools import lru_cache
+from itertools import zip_longest
 from typing import Any
 
 from langchain_core.language_models import BaseChatModel
@@ -18,6 +20,7 @@ from langgraph.graph import END, START, StateGraph
 from langgraph.graph.state import CompiledStateGraph
 
 from multi_agent_research_team.research_agent import run_research
+from multi_agent_research_team.retrieval import Embedder, PassageIndex, split_sentences
 from multi_agent_research_team.state import SafetyCheck, TeamState, Verdict
 
 logger = logging.getLogger(__name__)
@@ -39,11 +42,14 @@ Règles strictes :
 Format : un titre, une courte introduction, puis des sections en Markdown."""
 
 VERIFIER_PROMPT = """Tu es le Vérificateur d'une équipe de recherche. Tu es sceptique.
-On te donne un rapport et le texte complet des sources qu'il cite.
+On te donne un rapport, puis, pour chaque phrase qui cite une source, les passages
+de cette source les plus proches de la phrase (retrouvés dans la page entière).
 
-Pour CHAQUE affirmation du rapport, vérifie que la source citée à côté dit vraiment
-la même chose (mêmes chiffres, mêmes dates, même sens). Une affirmation est non
-appuyée si sa source ne la mentionne pas, la contredit, ou ne dit qu'une partie.
+Pour CHAQUE affirmation du rapport, vérifie qu'un passage de la source citée dit
+vraiment la même chose (mêmes chiffres, mêmes dates, même sens), même dans une autre
+langue. Une affirmation est non appuyée si aucun passage ne la mentionne, la contredit,
+ou ne dit qu'une partie. Une phrase sans citation qui affirme un fait est non appuyée ;
+un titre ou une phrase d'introduction n'est pas une affirmation.
 
 Approuve le rapport uniquement si TOUTES les affirmations sont appuyées. Sinon,
 liste chaque affirmation non appuyée, recopiée telle qu'elle apparaît dans le rapport."""
@@ -287,7 +293,49 @@ def foreign_script_words(report: str, reference: str) -> list[str]:
     return sorted({w for w in words if _scripts(w) - allowed})
 
 
-def make_verifier_node(llm: BaseChatModel):
+# Passages montrés au juge par affirmation (toutes pages citées confondues).
+EVIDENCE_PER_CLAIM = 3
+# Index par page gardés en mémoire : une réécriture re-vérifie les MÊMES
+# pages, inutile de recalculer leurs vecteurs (~4 s pour 2 pages). Borné :
+# le serveur vit longtemps, la mémoire ne doit pas grossir sans fin.
+INDEX_CACHE_PAGES = 32
+
+
+def make_evidence_finder(embed: Embedder | None = None):
+    """
+    Pour chaque phrase citée du rapport : ses passages, retrouvés UNIQUEMENT
+    dans les pages qu'elle cite. Une recherche PAR affirmation (pas une pour
+    tout le rapport : MiniLM ne lit que 128 tokens, il ne verrait que
+    l'introduction) -- c'est gratuit ; le juge LLM, lui, reste UN seul appel.
+    """
+
+    @lru_cache(maxsize=INDEX_CACHE_PAGES)
+    def index_of(url: str, page: str) -> PassageIndex:
+        return PassageIndex.from_page(page, embed)
+
+    def find(report: str, sources: list[dict[str, Any]]) -> str:
+        pages = {s["url"]: s.get("page") or s["content"] for s in sources}
+        blocks = []
+        for sentence in split_sentences(report):
+            urls = [u for u in sorted(extract_cited_urls(sentence)) if u in pages]
+            if not urls:
+                continue
+            # Requête SANS les URLs : "https", "wikipedia"... pollueraient BM25.
+            query = _URL_RE.sub("", sentence).replace("[", " ").replace("]", " ")
+            found = [index_of(u, pages[u]).search(query) for u in urls]
+            # Entrelacés : le meilleur passage de CHAQUE page citée d'abord.
+            passages = [p for rank in zip_longest(*found) for p in rank if p]
+            evidence = "\n".join(f"  - {p}" for p in passages[:EVIDENCE_PER_CLAIM])
+            blocks.append(
+                f"Phrase : {sentence}\nSource(s) : {', '.join(urls)}\n"
+                f"Passages :\n{evidence or '  (aucun passage trouvé)'}"
+            )
+        return "\n\n".join(blocks)
+
+    return find
+
+
+def make_verifier_node(llm: BaseChatModel, embed: Embedder | None = None):
     """
     Vérification en deux niveaux :
       1. CODE (gratuit, certain S'IL EST CORRECT -- cf. bug de l'apostrophe) :
@@ -302,6 +350,7 @@ def make_verifier_node(llm: BaseChatModel):
     # le formulaire Verdict (validé par Pydantic), pas en texte libre --
     # c'est ce qui permet au superviseur (du code) de lire la décision.
     judge = llm.with_structured_output(Verdict)
+    find_evidence = make_evidence_finder(embed)
 
     def ask_judge(prompt: str, content: str) -> dict[str, Any]:
         try:
@@ -347,13 +396,13 @@ def make_verifier_node(llm: BaseChatModel):
             return ask_judge(NO_CITATION_PROMPT, f"Rapport :\n{report}")
 
         # --- Niveau 2 : LLM ---
-        # On ne lui montre que les sources CITÉES, en texte complet (pas les
-        # extraits tronqués du Chapitre 1) : c'est tout ce dont il a besoin.
-        cited_sources = "\n\n---\n\n".join(
-            f"URL: {s['url']}\n{s['content']}" for s in sources if s["url"] in cited
-        )
+        # Avant (jusqu'au 20 nov.) : l'EXTRAIT Tavily de chaque source citée,
+        # 3 à 6 % de la page -- un fait plus loin était déclaré "non sourcé",
+        # puis effacé (7 réécritures destructrices sur 11). Maintenant : pour
+        # chaque affirmation, ses passages retrouvés dans la page ENTIÈRE.
+        evidence = find_evidence(report, sources)
         return ask_judge(
-            VERIFIER_PROMPT, f"Rapport :\n{report}\n\nSources citées :\n{cited_sources}"
+            VERIFIER_PROMPT, f"Rapport :\n{report}\n\nPreuves par phrase :\n{evidence}"
         )
 
     return verifier
@@ -397,7 +446,10 @@ def route(state: TeamState) -> str:
     return END
 
 
-def build_team(research_agent: CompiledStateGraph, llm: BaseChatModel) -> CompiledStateGraph:
+def build_team(
+    research_agent: CompiledStateGraph, llm: BaseChatModel, embed: Embedder | None = None
+) -> CompiledStateGraph:
+    """embed : modèle d'embeddings du Vérificateur (None = BM25 seul, ex. tests)."""
     graph = StateGraph(TeamState)
     # Le superviseur est un nœud qui ne modifie rien ({}) : toute sa
     # logique est dans `route`. En faire un vrai nœud (plutôt que de router
@@ -408,7 +460,7 @@ def build_team(research_agent: CompiledStateGraph, llm: BaseChatModel) -> Compil
     graph.add_node("guard", make_guard_node(llm))
     graph.add_node("research", make_research_node(research_agent))
     graph.add_node("writer", make_writer_node(llm))
-    graph.add_node("verifier", make_verifier_node(llm))
+    graph.add_node("verifier", make_verifier_node(llm, embed))
     graph.add_node("no_sources", no_sources)
 
     graph.add_edge(START, "supervisor")

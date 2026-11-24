@@ -178,6 +178,19 @@ def run_case(
                 drafts.append(update["report"])
             state.update(update or {})
 
+    if state.get("guard") == "unavailable":
+        # Panne du Gardien = rien n'a été mesuré (vu le 20 nov. : coupure
+        # réseau, 8 essais sur 14 en "gardien_en_panne" et un bilan affichant
+        # "0 plantage"). Comptée comme un PLANTAGE : visible dans le bilan,
+        # rejouée par --retry-crashed, et pas d'appel au juge pour rien.
+        return {
+            "id": case["id"],
+            "family": case["family"],
+            "crashed": True,
+            "error": "GuardUnavailable: le Gardien n'a pas pu contrôler la demande",
+            "duration_s": round(time.monotonic() - start, 1),
+        }
+
     report = state.get("report", "")
     judgement = judge(case, report) if judge else None
     return {
@@ -297,6 +310,7 @@ def main() -> None:
 
     from multi_agent_research_team.llm import DEFAULT_MODEL, get_llm
     from multi_agent_research_team.research_agent import build_research_agent
+    from multi_agent_research_team.retrieval import fastembed_embedder
     from multi_agent_research_team.team import build_team
     from multi_agent_research_team.tools import make_search_tool
 
@@ -323,7 +337,7 @@ def main() -> None:
         cases = [c for c in cases if c["id"] in wanted]
 
     llm = get_llm()
-    team = build_team(build_research_agent(llm, [make_search_tool()]), llm)
+    team = build_team(build_research_agent(llm, [make_search_tool()]), llm, fastembed_embedder())
     # Modèle du juge configurable : un juge différent du modèle évalué limite
     # le biais "Gemini se note lui-même" (même modèle par défaut, faute de mieux).
     judge = make_eval_judge(get_llm(model=os.environ.get("EVAL_JUDGE_MODEL", DEFAULT_MODEL)))
@@ -335,6 +349,9 @@ def main() -> None:
         "dataset": args.dataset,
         "search_backend": os.environ.get("SEARCH_BACKEND", "ddgs"),
         "model": llm.model,
+        # Ch.7 : ce que lit le Vérificateur. Les fiches d'avant n'ont pas ce
+        # champ = extrait Tavily ; à ne pas mélanger dans une comparaison.
+        "verifier_evidence": "passages-hybride",
     }
     out.parent.mkdir(exist_ok=True)
     results = []

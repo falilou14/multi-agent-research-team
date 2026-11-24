@@ -160,6 +160,11 @@ Embedder = Callable[[list[str]], "np.ndarray"]
 # être ignorée par les embeddings -- pas par BM25.
 EMBEDDING_MODEL = "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2"
 
+# Plafond de lecture par page : un PDF de roman entier (186 797 caractères,
+# vu le 20 nov.) = ~450 passages et 40 s de calcul. 50 000 couvre une page
+# Wikipédia entière (39 933 pour "Une si longue lettre").
+MAX_PAGE_CHARS = 50_000
+
 RRF_K = 60  # valeur standard (Cormack et al., 2009)
 TOP_K = 4
 # Chaque classement est tronqué avant la fusion : un passage 150e pour le
@@ -204,11 +209,16 @@ class PassageIndex:
     stockage durable, pas pour une pile jetée après chaque question.
     """
 
-    def __init__(self, passages: list[str], embed: Embedder):
+    def __init__(self, passages: list[str], embed: Embedder | None = None):
+        """embed=None : BM25 seul (tests, ou modèle d'embeddings indisponible)."""
         self.passages = passages
         self.bm25 = BM25(passages)
         self.embed = embed
-        self.vectors = embed(passages) if passages else None
+        self.vectors = embed(passages) if passages and embed else None
+
+    @classmethod
+    def from_page(cls, page: str, embed: Embedder | None = None) -> PassageIndex:
+        return cls(chunk_text(clean_page(page[:MAX_PAGE_CHARS])), embed)
 
     def search(self, query: str, top_k: int = TOP_K) -> list[str]:
         """
@@ -224,6 +234,8 @@ class PassageIndex:
         if not self.passages:
             return []
         by_words = self.bm25.rank(query)[:CANDIDATES]
+        if self.vectors is None:
+            return [self.passages[i] for i in by_words[:top_k]]
         # Produit scalaire de vecteurs normalisés = similarité cosinus.
         similarities = self.vectors @ self.embed([query])[0]
         by_meaning = sorted(range(len(self.passages)), key=lambda i: -similarities[i])

@@ -278,10 +278,12 @@ def build_app() -> FastAPI:
     """Application réelle (Gemini + recherche web), pour uvicorn --factory."""
     from multi_agent_research_team.llm import get_llm  # charge aussi le .env
     from multi_agent_research_team.research_agent import build_research_agent
+    from multi_agent_research_team.retrieval import fastembed_embedder
     from multi_agent_research_team.team import build_team
     from multi_agent_research_team.tools import make_search_tool
 
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
     llm = get_llm()
-    team = build_team(build_research_agent(llm, [make_search_tool()]), llm)
+    # Modèle d'embeddings chargé UNE fois, au démarrage du serveur (~4 s).
+    team = build_team(build_research_agent(llm, [make_search_tool()]), llm, fastembed_embedder())
     return create_app(team, history=History(os.environ.get("HISTORY_DB", "data/history.db")))

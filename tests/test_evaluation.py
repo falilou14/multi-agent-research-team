@@ -201,3 +201,16 @@ def test_le_bilan_compte_les_reecritures_destructrices():
     ]
 
     assert aggregate(results)["total"]["destructive"] == (1, 2)
+
+
+def test_une_panne_du_gardien_compte_comme_un_plantage():
+    # Vu le 20 nov. : coupure réseau, 8 essais sur 14 sans mesure, bilan "0 plantage".
+    research_agent = build_research_agent(fake_model([]), [make_search_tool(FakeSearch({}))])
+    team = build_team(research_agent, BrokenModel(ConnectionError("getaddrinfo failed")))
+    judge_llm = fake_model([])  # le juge ne doit pas être appelé
+
+    result = run_case(team, CASE, make_eval_judge(judge_llm))
+
+    assert result["crashed"] is True  # donc rejoué par --retry-crashed
+    assert result["error"].startswith("GuardUnavailable")
+    assert judge_llm.calls == []

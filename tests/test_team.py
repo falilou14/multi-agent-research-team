@@ -390,3 +390,61 @@ def test_niveau1_un_mot_etranger_est_rejete_sans_appeler_le_llm():
     assert update["verdict"].approved is False
     assert "تاريخ" in update["verdict"].unsupported_claims[0]
     assert llm.calls == []
+
+
+# --- Ch.7 : le Vérificateur juge sur des passages de la page ENTIÈRE ---
+
+FILLER = "Phrase de remplissage sans rapport avec la question posée. " * 40
+
+
+def test_le_verificateur_voit_un_fait_situe_loin_dans_la_page():
+    # Le cas des réécritures destructrices : le fait n'est PAS dans l'extrait.
+    source = {
+        "url": "https://a.com",
+        "title": "A",
+        "content": "Extrait : Une si longue lettre est un roman.",
+        "page": FILLER + "Le roman de Mariama Bâ paraît en 1979 à Dakar. " + FILLER,
+    }
+    llm = fake_model([verdict_call(True)])
+
+    make_verifier_node(llm)({"report": "Paru en 1979 [https://a.com].", "sources": [source]})
+
+    seen = llm.inputs[0][-1].content
+    assert "paraît en 1979" in seen  # retrouvé dans la page entière
+    assert "texte complet" not in llm.inputs[0][0].content  # fin de la consigne mensongère
+
+
+def test_chaque_phrase_recoit_les_passages_de_SES_pages_citees():
+    pages = [
+        {"url": "https://a.com", "title": "A", "content": "", "page": "Senghor fut président."},
+        {"url": "https://b.com", "title": "B", "content": "", "page": "Le Kilimandjaro culmine."},
+    ]
+    llm = fake_model([verdict_call(True)])
+    report = "Senghor fut président [https://a.com].\nLe Kilimandjaro culmine [https://b.com]."
+
+    make_verifier_node(llm)({"report": report, "sources": pages})
+
+    seen = llm.inputs[0][-1].content
+    senghor, kilimandjaro = seen.split("Phrase : ")[1:]
+    assert "Senghor fut président." in senghor and "Kilimandjaro" not in senghor
+    assert "Le Kilimandjaro culmine." in kilimandjaro and "Senghor fut" not in kilimandjaro
+
+
+def test_une_reecriture_ne_recalcule_pas_les_vecteurs_des_memes_pages():
+    calls = []
+
+    def counting_embedder(texts):
+        import numpy as np
+
+        calls.append(len(texts))
+        return np.ones((len(texts), 2)) / np.sqrt(2)
+
+    source = {"url": "https://a.com", "title": "A", "content": "", "page": "Fait A. Fait B."}
+    verifier = make_verifier_node(fake_model([verdict_call(False, ["x"]), verdict_call(True)]),
+                                  counting_embedder)  # fmt: skip
+
+    verifier({"report": "Fait A [https://a.com].", "sources": [source]})
+    verifier({"report": "Fait B [https://a.com].", "sources": [source]})  # après réécriture
+
+    # 1 calcul pour les passages de la page, puis 1 par requête (2 phrases).
+    assert calls == [1, 1, 1]
