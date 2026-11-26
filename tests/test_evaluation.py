@@ -173,6 +173,26 @@ def test_run_case_garde_chaque_version_du_rapport_et_les_notes():
     assert result["notes"] == "- Nobel 1921 [https://a.com]"
 
 
+def test_run_case_garde_chaque_verdict_avec_ses_passages():
+    # Le cas du 26 nov. : rejet intermédiaire, puis rapport final approuvé.
+    # Avant, seul le DERNIER verdict (vide) était gardé.
+    team = make_team(
+        [
+            AIMessage("Fait A [https://a.com]."),
+            verdict_call(False, ["Fait A"]),
+            AIMessage("v2 sans source"),
+            verdict_call(True),
+        ]
+    )
+
+    verdicts = run_case(team, CASE)["verdicts"]
+
+    assert [v["approved"] for v in verdicts] == [False, True]  # pas les None du Rédacteur
+    assert verdicts[0]["unsupported_claims"] == ["Fait A"]
+    assert "Phrase : Fait A" in verdicts[0]["evidence"]  # ce que le juge a vu
+    assert verdicts[1]["evidence"] is None  # sans citation : aucun passage montré
+
+
 def test_reecriture_destructrice_bonne_reponse_effacee():
     # Cas réel (18 nov.) : "Senghor" dans le 1er jet, coquille vide à la fin.
     drafts = ["Le premier président est Senghor [https://a.com].", "## Premier président"]

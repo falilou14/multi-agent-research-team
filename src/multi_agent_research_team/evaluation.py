@@ -171,11 +171,22 @@ def run_case(
     # peut pas savoir si la boucle de correction a réparé ou DÉTRUIT une bonne
     # réponse (soupçon du 2 nov sur Ballon d'Or : 2 réécritures -> "rien").
     drafts = []
+    # Chaque verdict, pas seulement le dernier : le 26 nov., les rejets
+    # intermédiaires des prémisses fausses étaient perdus (rapport final
+    # approuvé = verdict vide) -- impossible de savoir QUELLE phrase était
+    # refusée, ni sur quels passages. evidence=None : rejet du niveau 1 (code)
+    # ou rapport sans citation, aucun passage n'a été montré au juge.
+    verdicts = []
     for step in steps:
         for node, update in step.items():
             trajectory.append(node)
             if update and "report" in update:
                 drafts.append(update["report"])
+            # is not None : le Rédacteur remet le verdict à None à chaque
+            # réécriture (verdict périmé) -- ce n'est pas un verdict.
+            if update and update.get("verdict") is not None:
+                evidence = update.get("evidence")
+                verdicts.append(update["verdict"].model_dump() | {"evidence": evidence})
             state.update(update or {})
 
     if state.get("guard") == "unavailable":
@@ -209,6 +220,7 @@ def run_case(
         "judge_reason": judgement.reason if judgement else None,
         "report": report,
         "drafts": drafts,
+        "verdicts": verdicts,
         "notes": state.get("notes", ""),
         "unsupported_claims": state["verdict"].unsupported_claims if state.get("verdict") else [],
     }

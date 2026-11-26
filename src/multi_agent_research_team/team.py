@@ -401,9 +401,12 @@ def make_verifier_node(llm: BaseChatModel, embed: Embedder | None = None):
         # puis effacé (7 réécritures destructrices sur 11). Maintenant : pour
         # chaque affirmation, ses passages retrouvés dans la page ENTIÈRE.
         evidence = find_evidence(report, sources)
-        return ask_judge(
+        result = ask_judge(
             VERIFIER_PROMPT, f"Rapport :\n{report}\n\nPreuves par phrase :\n{evidence}"
         )
+        # Sans les passages, un rejet est invérifiable : le 26 nov., impossible
+        # de savoir si la page citée disait vraiment "1889" (cas tour Eiffel).
+        return result | {"evidence": evidence}  # écrit : verdict, evidence
 
     return verifier
 

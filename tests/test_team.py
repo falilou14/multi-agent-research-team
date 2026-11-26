@@ -414,6 +414,18 @@ def test_le_verificateur_voit_un_fait_situe_loin_dans_la_page():
     assert "texte complet" not in llm.inputs[0][0].content  # fin de la consigne mensongère
 
 
+def test_le_verificateur_garde_les_passages_montres_au_juge():
+    source = {"url": "https://a.com", "title": "A", "content": "", "page": "Paru en 1979 à Dakar."}
+    llm = fake_model([verdict_call(False, ["Paru en 1979"])])
+
+    state = {"report": "Paru en 1979 [https://a.com].", "sources": [source]}
+
+    update = make_verifier_node(llm)(state)
+
+    assert update["evidence"] in llm.inputs[0][-1].content  # exactement ce que le juge a lu
+    assert "Paru en 1979 à Dakar." in update["evidence"]
+
+
 def test_chaque_phrase_recoit_les_passages_de_SES_pages_citees():
     pages = [
         {"url": "https://a.com", "title": "A", "content": "", "page": "Senghor fut président."},

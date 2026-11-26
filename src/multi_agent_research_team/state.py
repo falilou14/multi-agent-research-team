@@ -56,3 +56,7 @@ class TeamState(TypedDict):
     # écrit par : Vérificateur, seulement si le LLM-juge est en panne. Distinct
     # d'un rejet : le rapport n'a pas été lu, il est livré "non vérifié".
     verification_error: NotRequired[str]
+    # écrit par : Vérificateur niveau 2 -- les passages montrés au juge LLM.
+    # Gardés pour rendre le verdict VÉRIFIABLE (évaluation, LangSmith) ;
+    # jamais envoyés au navigateur (l'API ne publie qu'une liste blanche).
+    evidence: NotRequired[str]
