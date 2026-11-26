@@ -52,7 +52,9 @@ ou ne dit qu'une partie. Une phrase sans citation qui affirme un fait est non ap
 un titre ou une phrase d'introduction n'est pas une affirmation.
 
 Approuve le rapport uniquement si TOUTES les affirmations sont appuyées. Sinon,
-liste chaque affirmation non appuyée, recopiée telle qu'elle apparaît dans le rapport."""
+liste chaque affirmation non appuyée, recopiée telle qu'elle apparaît dans le rapport,
+suivie de « — manque : » et de ce que les passages ne disent pas. Si une partie de la
+phrase est appuyée, dis-le : « — manque : la date de remise (1922) ; 1921 est appuyé »."""
 
 # Utilisé quand le rapport ne cite aucune URL alors que des sources existent
 # (souvent hors sujet, ex. une entreprise fictive). Seul le cas "aucun fait
@@ -223,9 +225,17 @@ def make_writer_node(llm: BaseChatModel):
                     # Ch.4 : un fait attribué par la Recherche à une source qui
                     # ne le dit pas). Sans cette précision, le Rédacteur
                     # obéissait à "utilise les notes" et gardait la phrase.
-                    "Le Vérificateur a lu le texte complet des sources : son avis prime sur "
-                    "les notes, qui peuvent contenir des erreurs. Supprime chacune de ces "
-                    "affirmations, même si elle figure dans les notes. Ne change pas le reste.\n"
+                    "Le Vérificateur a comparé chaque phrase aux passages de ses sources : son "
+                    "avis prime sur les notes, qui peuvent contenir des erreurs.\n"
+                    # Avant (jusqu'au 26 nov.) : "Supprime chacune de ces
+                    # affirmations" -- la phrase ENTIÈRE partait, avec sa partie
+                    # juste : "Nobel 1921, remis en 1922" refusé pour 1922, et
+                    # 1921 effacé avec (idem 1821 pour Napoléon).
+                    "Pour chacune de ces affirmations, retire SEULEMENT ce qui manque et garde "
+                    "le reste de la phrase avec sa citation. Exemple : « Nobel en 1921, remis "
+                    "en 1922 [URL] » avec « manque : 1922 » devient « Nobel en 1921 [URL] ». "
+                    "Si rien dans la phrase n'est appuyé, supprime-la, même si elle figure "
+                    "dans les notes. Ne change pas le reste.\n"
                     # Vu en réel (Ch.6, question NBA) : le rapport final disait
                     # "l'affirmation initiale ayant été rejetée par le
                     # Vérificateur" -- le lecteur ne connaît pas notre cuisine.

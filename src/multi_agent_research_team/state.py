@@ -21,7 +21,10 @@ class Verdict(BaseModel):
     approved: bool = Field(description="True si chaque affirmation est appuyée par une source.")
     unsupported_claims: list[str] = Field(
         default_factory=list,
-        description="Affirmations du rapport non appuyées par les sources (vide si approuvé).",
+        description=(
+            "Affirmations du rapport non appuyées par les sources, chacune suivie de "
+            "« — manque : » et de ce qui n'est pas appuyé (vide si approuvé)."
+        ),
     )
 
 

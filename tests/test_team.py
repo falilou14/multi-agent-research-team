@@ -229,6 +229,18 @@ def test_reecriture_recoit_les_reproches_efface_le_verdict_et_compte():
     assert "même si elle figure dans les notes" in seen
     # Vu en réel (Ch.6) : le rapport racontait le rejet au lecteur final.
     assert "ne mentionne jamais la correction" in seen
+    # Mesuré le 26 nov. : "supprime l'affirmation" effaçait la partie JUSTE
+    # de la phrase (1921 parti avec "remis en 1922"). On retire ce qui manque.
+    assert "retire SEULEMENT ce qui manque" in seen
+    assert "texte complet" not in seen  # faux depuis le Ch.7 : il lit des passages
+
+
+def test_le_verificateur_doit_dire_ce_qui_manque():
+    # Sans ça, le Rédacteur reçoit la phrase entière et devine quelle partie retirer.
+    from multi_agent_research_team.team import VERIFIER_PROMPT
+
+    assert "— manque :" in VERIFIER_PROMPT
+    assert "— manque :" in Verdict.model_fields["unsupported_claims"].description
 
 
 def run_team(team_responses):
