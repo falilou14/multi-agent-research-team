@@ -18,11 +18,13 @@ class FakeTeam:
     def __init__(self, final_state=None, error=None):
         self.final_state, self.error, self.questions = final_state, error, []
 
-    def invoke(self, state):
+    def stream(self, state, stream_mode):
         self.questions.append(state["question"])
         if self.error:
             raise self.error
-        return {"question": state["question"], **self.final_state}
+        yield {"supervisor": None}
+        yield {"guard": {"guard": self.final_state["guard"]}}
+        yield {"verifier": self.final_state}
 
 
 APPROVED = {
@@ -53,6 +55,7 @@ def test_le_client_decouvre_un_seul_outil_avec_schema_et_annotations():
     assert [t.name for t in tools] == ["research"]
     tool = tools[0]
     assert tool.input_schema["required"] == ["question"]
+    assert set(tool.input_schema["properties"]) == {"question"}  # pas le contexte du SDK
     assert "description" in tool.input_schema["properties"]["question"]
     assert tool.annotations.read_only_hint and tool.annotations.open_world_hint
     # La description dit au LLM du client comment présenter un rapport non vérifié.
@@ -96,6 +99,31 @@ def test_un_plantage_ne_divulgue_pas_le_message_interne():
 
     assert result.is_error
     assert "AIzaFAKE" not in str(result) and "projet-secret" not in str(result)
+
+
+def test_le_client_voit_les_etapes_sans_le_contenu():
+    seen = []
+
+    async def on_progress(progress, total, message):
+        seen.append((progress, message))
+
+    with_client(
+        FakeTeam(APPROVED),
+        lambda c: c.call_tool("research", {"question": "x"}, progress_callback=on_progress),
+    )
+
+    assert seen == [(1, "Demande contrôlée"), (2, "Rapport vérifié")]
+
+
+def test_une_progression_en_echec_ne_fait_pas_perdre_la_reponse(monkeypatch):
+    async def broken(self, *args, **kwargs):
+        raise RuntimeError("client parti")
+
+    monkeypatch.setattr("mcp.server.mcpserver.Context.report_progress", broken)
+
+    result = with_client(FakeTeam(APPROVED), lambda c: c.call_tool("research", {"question": "x"}))
+
+    assert result.structured_content["status"] == "approved"
 
 
 def test_l_outil_est_annonce_avant_que_l_equipe_soit_prete_puis_l_appel_patiente():

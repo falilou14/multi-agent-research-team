@@ -25,9 +25,11 @@ from __future__ import annotations
 import logging
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
+from itertools import count
 from typing import Annotated, Any, Literal
 
-from mcp.server.mcpserver import MCPServer
+from anyio import from_thread
+from mcp.server.mcpserver import Context, MCPServer
 from mcp.types import ToolAnnotations
 from pydantic import BaseModel, Field
 
@@ -71,9 +73,27 @@ Statuts :
 Cite toujours les sources quand tu reprends le rapport."""
 
 
-def run_research(team: Any, question: str) -> ResearchResult:
+# Phrases fixes : la progression ne montre que l'étape, jamais le contenu
+# (brouillon pas encore vérifié, texte des pages).
+PROGRESS = {
+    "guard": "Demande contrôlée",
+    "research": "Recherche terminée",
+    "writer": "Rapport rédigé",
+    "verifier": "Rapport vérifié",
+    "no_sources": "Aucune source trouvée",
+}
+
+
+def run_research(
+    team: Any, question: str, on_step: Callable[[str], None] = lambda message: None
+) -> ResearchResult:
     """Une question -> l'équipe entière -> le résultat public (testable sans MCP)."""
-    state = team.invoke({"question": question})
+    state: dict[str, Any] = {"question": question}
+    for step in team.stream(state.copy(), stream_mode="updates"):
+        for node, update in step.items():
+            state.update(update or {})
+            if node in PROGRESS:
+                on_step(PROGRESS[node])
     done = final_event(state)
     return ResearchResult(
         status=done["status"],
@@ -109,10 +129,21 @@ def create_server(get_team: Callable[[], Any]) -> MCPServer:
             str,
             Field(description="La question de l'utilisateur, en entier et dans sa langue."),
         ],
+        ctx: Context,  # fourni par le SDK, invisible dans le schéma du client
     ) -> ResearchResult:
         # Fonction SYNCHRONE : le SDK v2 l'exécute dans un thread à part
         # (anyio.to_thread), le serveur reste réactif pendant ~30 s.
-        return run_research(get_team(), question)
+        steps = count(1)
+
+        def on_step(message: str) -> None:
+            # Pas de total : le nombre d'étapes dépend des réécritures.
+            try:
+                from_thread.run(ctx.report_progress, next(steps), None, message)
+            except Exception as exc:
+                # Un confort : son échec ne doit pas faire perdre la réponse.
+                logger.warning("progression non envoyée: %r", exc)
+
+        return run_research(get_team(), question, on_step)
 
     return server
 
