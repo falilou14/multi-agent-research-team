@@ -3,7 +3,7 @@ Outil de recherche web exposé aux agents, avec backend interchangeable.
 
 Séparation en deux couches :
   - un *backend* = une fonction `query -> list[Source]` qui parle à un moteur
-    précis (DuckDuckGo, Tavily) et normalise sa réponse au format commun
+    précis (DuckDuckGo, Tavily, ou un serveur MCP) et normalise sa réponse au format commun
     {url, title, content} ;
   - un *outil* unique `web_search` qui enveloppe n'importe quel backend.
 L'agent ne connaît que l'outil : changer de moteur = changer SEARCH_BACKEND
@@ -16,8 +16,11 @@ que le code récupère (artifact structuré), et on loggue chaque appel.
 
 from __future__ import annotations
 
+import atexit
 import logging
 import os
+import sys
+import threading
 import time
 from collections.abc import Callable
 from typing import Any
@@ -120,7 +123,85 @@ def tavily_backend(client: Any = None) -> SearchFn:
     return search
 
 
-BACKENDS: dict[str, Callable[[], SearchFn]] = {"ddgs": ddgs_backend, "tavily": tavily_backend}
+MCP_READ_TIMEOUT_S = 60
+
+
+def mcp_backend(server: Any = None) -> SearchFn:
+    """
+    Client MCP : la recherche est faite par un serveur MCP (search_server.py,
+    lancé en sous-processus). `server` est injectable : les tests passent un
+    serveur en mémoire.
+
+    Pourquoi pas langchain-mcp-adapters : il donnerait l'outil brut à l'agent.
+    Ici on garde NOTRE outil web_search (extraits tronqués pour le LLM, pages
+    entières en artifact pour le Vérificateur, plafond de recherches).
+    """
+    from anyio.from_thread import start_blocking_portal
+    from mcp import Client, StdioServerParameters
+
+    if server is None:
+        server = StdioServerParameters(
+            command=sys.executable,
+            args=["-m", "multi_agent_research_team.search_server"],
+            # Moteur réel fixé ICI : sinon l'enfant lirait SEARCH_BACKEND=mcp
+            # dans .env et se lancerait lui-même.
+            env={"SEARCH_BACKEND": os.environ.get("MCP_SEARCH_PROVIDER", "tavily")},
+        )
+    # Le SDK est asynchrone, nos outils sont synchrones : un "portail" = un
+    # thread qui garde UNE connexion ouverte (sinon un serveur à démarrer par
+    # recherche).
+    lock = threading.Lock()
+    connection: dict[str, Any] = {}
+
+    def connect() -> None:
+        portal_cm = start_blocking_portal()
+        portal = portal_cm.__enter__()
+        try:
+            client_cm = portal.wrap_async_context_manager(
+                Client(server, read_timeout_seconds=MCP_READ_TIMEOUT_S)
+            )
+            client = client_cm.__enter__()
+        except BaseException:
+            portal_cm.__exit__(None, None, None)
+            raise
+        connection.update(portal=portal, client=client, cms=[client_cm, portal_cm])
+
+    def close() -> None:
+        with lock:
+            cms = connection.pop("cms", [])
+            connection.clear()
+        for cm in cms:
+            try:
+                cm.__exit__(None, None, None)
+            except Exception as exc:
+                logger.warning("mcp: fermeture: %r", exc)
+
+    def search(query: str) -> list[Source]:
+        with lock:
+            if not connection:
+                connect()
+            portal, client = connection["portal"], connection["client"]
+        try:
+            result = portal.call(client.call_tool, "search", {"query": query})
+        except Exception:
+            close()  # serveur mort : la prochaine recherche se reconnecte
+            raise
+        if result.is_error:
+            raise RuntimeError("le serveur MCP de recherche a renvoyé une erreur")
+        # Réponse d'un autre programme = non fiable : sans URL, une source ne
+        # peut être ni citée ni contrôlée (même règle que ddgs).
+        return [r for r in result.structured_content["results"] if r.get("url")]
+
+    search.close = close  # type: ignore[attr-defined]
+    atexit.register(close)
+    return search
+
+
+BACKENDS: dict[str, Callable[[], SearchFn]] = {
+    "ddgs": ddgs_backend,
+    "tavily": tavily_backend,
+    "mcp": mcp_backend,
+}
 
 
 def format_results(results: list[Source]) -> str:
