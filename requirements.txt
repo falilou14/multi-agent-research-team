@@ -28,6 +28,11 @@ langsmith
 fastapi
 uvicorn
 
+# Serveur MCP (Ch.8) -- SDK officiel du Model Context Protocol. Borné à la
+# v2 : le passage v1 -> v2 a cassé l'API (FastMCP renommé MCPServer, vu le
+# 30 nov.) ; une future v3 pourrait refaire pareil.
+mcp>=2.3,<3
+
 # RAG hybride du Vérificateur (Ch.7) -- embeddings LOCAUX (gratuit, hors
 # ligne, pas de quota) via ONNX Runtime, sans PyTorch (~50 Mo au lieu de
 # plus de 1 Go). Le modèle (0,22 Go) se télécharge au 1er usage ; les tests
