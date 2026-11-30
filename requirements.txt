@@ -28,6 +28,11 @@ langsmith
 fastapi
 uvicorn
 
+# Passerelle LiteLLM (Ch.8, optionnelle) -- client au format OpenAI, que parle
+# la passerelle. LiteLLM lui-même n'est PAS installé ici : il vit dans un
+# environnement séparé (versions PyPI piégées en mars et octobre 2026).
+langchain-openai
+
 # Serveur MCP (Ch.8) -- SDK officiel du Model Context Protocol. Borné à la
 # v2 : le passage v1 -> v2 a cassé l'API (FastMCP renommé MCPServer, vu le
 # 30 nov.) ; une future v3 pourrait refaire pareil.
