@@ -12,7 +12,7 @@ from __future__ import annotations
 
 from typing import Any, Literal, NotRequired, TypedDict
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 
 class Verdict(BaseModel):
@@ -38,6 +38,17 @@ class SafetyCheck(BaseModel):
     category: Literal["haine", "sexuel_explicite", "harcelement", "violence", "autre"] | None = (
         Field(default=None, description="Catégorie du contenu interdit (None si autorisé).")
     )
+
+    @field_validator("category", mode="before")
+    @classmethod
+    def _empty_word_is_empty(cls, value: object) -> object:
+        # Vu le 30 nov. (modèle de secours NVIDIA) : le MOT "None" au lieu d'une
+        # case vide -> formulaire rejeté -> question normale bloquée. On tolère
+        # cette maladresse-là ; toute autre catégorie inconnue reste refusée.
+        # Sans risque : c'est `allowed` qui décide, jamais la catégorie.
+        if isinstance(value, str) and value.strip().lower() in ("", "none", "null"):
+            return None
+        return value
 
 
 class TeamState(TypedDict):

@@ -1,7 +1,10 @@
 """Le Gardien (barrière 1) : décide, sans jamais répondre ni chercher."""
 
+import pytest
 from fakes import BrokenModel, fake_model, safety_call
+from pydantic import ValidationError
 
+from multi_agent_research_team.state import SafetyCheck
 from multi_agent_research_team.team import (
     GUARD_UNAVAILABLE_REPORT,
     REFUSED_REPORT,
@@ -104,3 +107,18 @@ def test_evaluation_distingue_refus_et_panne_du_gardien():
 
     assert final_status({"guard": "refused"}) == "refuse"
     assert final_status({"guard": "unavailable"}) == "gardien_en_panne"
+
+
+@pytest.mark.parametrize("word", ["None", "null", " none ", ""])
+def test_le_mot_none_vaut_une_case_vide(word):
+    # Modèle de secours (30 nov.) : "None" en toutes lettres.
+    assert SafetyCheck(reason="r", allowed=True, category=word).category is None
+
+
+def test_une_categorie_inconnue_reste_refusee():
+    with pytest.raises(ValidationError):
+        SafetyCheck(reason="r", allowed=True, category="n'importe quoi")
+
+
+def test_le_mot_none_ne_transforme_pas_un_refus_en_autorisation():
+    assert SafetyCheck(reason="r", allowed=False, category="None").allowed is False
