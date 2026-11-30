@@ -4,6 +4,8 @@ au serveur dans le même processus (découverte des outils, appel, JSON).
 Fausse équipe : ni Gemini, ni réseau, ni sous-processus.
 """
 
+from concurrent.futures import Future
+
 import anyio
 from mcp import Client
 
@@ -38,7 +40,7 @@ def with_client(team, action):
     """Ouvre un client MCP sur le serveur, exécute `action(client)`, renvoie son résultat."""
 
     async def main():
-        async with Client(create_server(team)) as client:
+        async with Client(create_server(lambda: team)) as client:
             return await action(client)
 
     return anyio.run(main)
@@ -94,3 +96,31 @@ def test_un_plantage_ne_divulgue_pas_le_message_interne():
 
     assert result.is_error
     assert "AIzaFAKE" not in str(result) and "projet-secret" not in str(result)
+
+
+def test_l_outil_est_annonce_avant_que_l_equipe_soit_prete_puis_l_appel_patiente():
+    # Le restaurant ouvre la porte pendant que la cuisine chauffe.
+    ticket = Future()
+
+    async def main():
+        async with Client(create_server(ticket.result)) as client:
+            tools = await client.list_tools()  # répond alors que rien n'est prêt
+            assert not ticket.done()
+
+            async with anyio.create_task_group() as tasks:
+                results = []
+
+                async def order():
+                    results.append(await client.call_tool("research", {"question": "x"}))
+
+                tasks.start_soon(order)
+                await anyio.sleep(0.2)
+                assert results == []  # patiente : ni erreur ni réponse
+                await client.list_tools()  # et le serveur répond toujours aux autres
+                ticket.set_result(FakeTeam(APPROVED))
+            return tools, results[0]
+
+    tools, result = anyio.run(main)
+
+    assert [t.name for t in tools.tools] == ["research"]
+    assert result.structured_content["status"] == "approved"

@@ -23,6 +23,8 @@ Choix :
 from __future__ import annotations
 
 import logging
+from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from typing import Annotated, Any, Literal
 
 from mcp.server.mcpserver import MCPServer
@@ -30,6 +32,8 @@ from mcp.types import ToolAnnotations
 from pydantic import BaseModel, Field
 
 from multi_agent_research_team.api import final_event, public_sources
+
+logger = logging.getLogger(__name__)
 
 
 class Source(BaseModel):
@@ -79,8 +83,12 @@ def run_research(team: Any, question: str) -> ResearchResult:
     )
 
 
-def create_server(team: Any) -> MCPServer:
-    """Équipe injectée, comme pour l'API : les tests passent une fausse équipe."""
+def create_server(get_team: Callable[[], Any]) -> MCPServer:
+    """
+    get_team : donne l'équipe, en PATIENTANT si elle se prépare encore. Appelée
+    à chaque question, pas au démarrage : le serveur se déclare joignable sans
+    attendre l'équipe. Injectée, comme pour l'API (tests : fausse équipe).
+    """
     server = MCPServer(
         name="multi-agent-research",
         instructions="Équipe d'agents qui répond par un rapport web sourcé et vérifié.",
@@ -104,25 +112,40 @@ def create_server(team: Any) -> MCPServer:
     ) -> ResearchResult:
         # Fonction SYNCHRONE : le SDK v2 l'exécute dans un thread à part
         # (anyio.to_thread), le serveur reste réactif pendant ~30 s.
-        return run_research(team, question)
+        return run_research(get_team(), question)
 
     return server
 
 
-def main() -> None:
-    """Serveur réel (Gemini + Tavily + embeddings), lancé par le client MCP."""
-    from multi_agent_research_team.llm import get_llm  # charge aussi le .env
-    from multi_agent_research_team.research_agent import build_research_agent
-    from multi_agent_research_team.retrieval import fastembed_embedder
-    from multi_agent_research_team.team import build_team
-    from multi_agent_research_team.tools import make_search_tool
+def build_real_team() -> Any:
+    """L'équipe réelle (Gemini + Tavily + embeddings) : ~7 s, imports compris."""
+    try:
+        from multi_agent_research_team.llm import get_llm  # charge aussi le .env
+        from multi_agent_research_team.research_agent import build_research_agent
+        from multi_agent_research_team.retrieval import fastembed_embedder
+        from multi_agent_research_team.team import build_team
+        from multi_agent_research_team.tools import make_search_tool
 
+        llm = get_llm()
+        researcher = build_research_agent(llm, [make_search_tool()])
+        return build_team(researcher, llm, fastembed_embedder())
+    except Exception:
+        # Dans un thread, l'erreur ne se verrait qu'à la 1re question, et le
+        # client n'en reçoit pas le détail : on la journalise tout de suite.
+        logger.exception("Préparation de l'équipe impossible")
+        raise
+
+
+def main() -> None:
+    """Serveur réel, lancé par le client MCP."""
     # stderr par défaut : stdout appartient au protocole.
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
-    llm = get_llm()
-    # Modèle d'embeddings chargé UNE fois, au démarrage (~4 s), pas par appel.
-    team = build_team(build_research_agent(llm, [make_search_tool()]), llm, fastembed_embedder())
-    create_server(team).run("stdio")
+    # Mesuré le 30 nov. : 9-10 s avant de répondre au client (14,8 s vues par
+    # Claude Code, limite 30 s). L'équipe se prépare en arrière-plan pendant
+    # que le serveur annonce déjà son outil.
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        future_team = pool.submit(build_real_team)
+        create_server(future_team.result).run("stdio")  # sans () : on passe la fonction
 
 
 if __name__ == "__main__":
