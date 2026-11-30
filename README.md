@@ -1,6 +1,6 @@
 # Multi-Agent Research Team
 
-Équipe multi-agents (superviseur + Recherche / Rédacteur / Vérificateur) qui répond à une question de recherche en interrogeant le web (Tavily), en rédigeant un rapport sourcé, puis en vérifiant que chaque affirmation est bien appuyée par une source citée — avec tracing (LangSmith) et une vraie suite d'évaluation (trajectoire + qualité du résultat), pas seulement "ça marche en démo".
+Équipe multi-agents (superviseur + Gardien / Recherche / Rédacteur / Vérificateur) qui répond à une question de recherche en interrogeant le web (Tavily), en rédigeant un rapport sourcé, puis en vérifiant que chaque affirmation est bien appuyée par une source citée — avec tracing (LangSmith) et une vraie suite d'évaluation (trajectoire + qualité du résultat), pas seulement "ça marche en démo".
 
 Projet d'apprentissage (3ᵉ projet du portfolio), construit pour maîtriser *pourquoi* chaque choix technique a été fait, pas seulement le faire fonctionner — voir le guide de lecture avant de lire le code.
 
@@ -14,14 +14,53 @@ Guide de lecture complet (topologies multi-agents, pourquoi un superviseur, pour
 
 ## Architecture
 
-- **Superviseur** — décide quel agent appeler ensuite (ou de terminer), à partir de l'état courant.
-- **Agent Recherche** — interroge le web (DuckDuckGo ou Tavily), renvoie des extraits sourcés (URL + passage).
-- **Agent Rédacteur** — synthétise les extraits en rapport structuré avec citations.
-- **Agent Vérificateur** — relit le rapport, détecte toute affirmation non supportée par une source citée ; peut déclencher un retour (recherche ou réécriture), plafonné.
+- **Superviseur** — des règles en Python (pas un LLM) : décide quel agent appeler ensuite, ou de terminer.
+- **Gardien** — contrôle chaque demande avant toute recherche ; message de refus fixe, bloque si le modèle est en panne.
+- **Agent Recherche** — interroge le web (Tavily, DuckDuckGo, ou un serveur MCP), 3 recherches au maximum.
+- **Agent Rédacteur** — synthétise les notes en rapport structuré avec citations.
+- **Agent Vérificateur** — contrôle chaque phrase citée sur des passages de la page entière (RAG hybride : BM25 écrit à la main + embeddings multilingues locaux + fusion RRF) ; peut demander jusqu'à 2 réécritures.
+
+Détails, choix et limites : [ARCHITECTURE.md](ARCHITECTURE.md).
+
+## MCP et passerelle LLM
+
+| Brique | Rôle | Fichier |
+|---|---|---|
+| **Serveur MCP** `research` | L'équipe entière, utilisable depuis un client MCP (Claude Code...) : sortie structurée, annotations, outil annoncé pendant que l'équipe se prépare en arrière-plan | [mcp_server.py](src/multi_agent_research_team/mcp_server.py) |
+| **Serveur MCP** `search` | La recherche web comme service séparé | [search_server.py](src/multi_agent_research_team/search_server.py) |
+| **Client MCP** | Le Chercheur utilise ce serveur (`SEARCH_BACKEND=mcp`), une connexion réutilisée | [tools.py](src/multi_agent_research_team/tools.py) |
+| **Passerelle LiteLLM** (optionnelle) | Bascule vers un modèle hors Google si Gemini tombe, avec mise au repos après plusieurs échecs | [gateway/](gateway/), [llm.py](src/multi_agent_research_team/llm.py) |
+
+Les tests MCP passent par le vrai protocole (client du SDK connecté en mémoire), sans réseau.
+
+Brancher le serveur dans un client MCP (chemin à adapter) :
+
+```json
+{
+  "mcpServers": {
+    "research-team": {
+      "command": "<chemin>/.venv/Scripts/python.exe",
+      "args": ["-m", "multi_agent_research_team.mcp_server"]
+    }
+  }
+}
+```
+
+## Résultats mesurés
+
+Jeu v2-dev, 30 questions x 2 passages, Gemini flash-lite + Tavily. Une « réécriture destructrice » = une bonne réponse présente dans le premier jet, effacée par la boucle de correction.
+
+| | Extrait seul | + RAG hybride | + réécriture ciblée |
+|---|---|---|---|
+| Réécritures destructrices | 7 sur 11 | 3 sur 9 | 2 sur 11 |
+| Approuvé mais jugé faux | 5 | 2 | 4 |
+| Rejeté alors que jugé juste | 1 | 2 | 4 |
+
+Petits effectifs : une tendance, pas une preuve statistique. La réécriture ciblée a un coût, visible sur la dernière ligne.
 
 ## Stack
 
-Python, LangGraph, LangChain (ChatModel + create_agent), Gemini (API, palier gratuit), DuckDuckGo / Tavily (recherche web), LangSmith (observabilité), pytest, Ruff, GitHub Actions.
+Python, LangGraph, LangChain, Gemini (palier gratuit), MCP (SDK officiel), LiteLLM, Tavily / DuckDuckGo, fastembed (ONNX), FastAPI + SSE, SQLite, LangSmith, Pydantic, pytest, Ruff, GitHub Actions.
 
 ## Installation
 
@@ -44,13 +83,16 @@ pytest -m integration                                      # tests d'intégratio
 
 La CI (GitHub Actions, `.github/workflows/ci.yml`) exécute lint + format check + tests unitaires sur chaque push/PR vers `main` — jamais d'appel à une vraie API externe en CI, pour éviter de griller le quota gratuit ou de dépendre d'une API tierce pour qu'une PR soit "verte".
 
-## État
-
-🚧 En cours.
-
-- ✅ Fondation (tests/lint/CI).
-- ✅ Chapitre 1 — Agent Recherche seul : boucle ReAct LangGraph écrite à la main (+ version `create_agent` pour comparaison), plafond de recherches, outil `web_search` à backend interchangeable (DuckDuckGo par défaut, Tavily en option), sources structurées via les *artifacts* d'outil.
+## Utilisation
 
 ```bash
-python -m multi_agent_research_team.research_agent "ta question"
+python -m uvicorn --factory multi_agent_research_team.api:build_app --port 8000   # interface web
+python -m multi_agent_research_team.mcp_server                                    # serveur MCP (stdio)
+python -m multi_agent_research_team.evaluation --dataset v2-dev --runs 2          # évaluation
 ```
+
+## Limites connues
+
+- Le Gardien contrôle la demande, pas les pages web (injection indirecte).
+- Le Vérificateur est trop strict sur certaines négations (« Dakar n'est pas la capitale de... »).
+- Le modèle de secours a été essayé sur peu de cas ; les évaluations ci-dessus utilisent Gemini en direct.

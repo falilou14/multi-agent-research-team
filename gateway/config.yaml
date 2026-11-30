@@ -1,0 +1,33 @@
+# Passerelle LLM : l'equipe parle a UN nom ("team"), LiteLLM choisit qui repond.
+model_list:
+  - model_name: team                # courant principal
+    litellm_params:
+      model: gemini/gemini-flash-lite-latest
+      api_key: os.environ/GEMINI_API_KEY
+      timeout: 30
+  - model_name: team-secours        # groupe electrogene (hors Google)
+    litellm_params:
+      model: openrouter/nvidia/nemotron-3.5-super-vl:free
+      api_key: os.environ/OPENROUTER_API_KEY
+      timeout: 30
+  - model_name: team-panne          # EXERCICE : "Gemini" injoignable, pour tester la bascule
+    litellm_params:
+      model: gemini/gemini-flash-lite-latest
+      api_key: fausse-cle
+      api_base: http://127.0.0.1:4999    # fake503.py : repond toujours 503
+      timeout: 5
+
+router_settings:
+  num_retries: 1
+  allowed_fails: 2                  # apres plus de 2 echecs en une minute...
+  cooldown_time: 60                 # ...on reste 60 s sur le groupe electrogene
+  fallbacks:
+    - team: ["team-secours"]
+    - team-panne: ["team-secours"]
+
+litellm_settings:
+  telemetry: false
+  turn_off_message_logging: true    # pas de questions d'utilisateurs dans les journaux
+
+general_settings:
+  master_key: os.environ/LITELLM_MASTER_KEY
