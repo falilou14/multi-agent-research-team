@@ -16,6 +16,18 @@ START → supervisor → guard → research → writer → verifier ─┬─ ap
 
 Topologie en étoile : chaque agent rend la main au `supervisor`, qui décide de la suite (`route()` dans `team.py`). Le Gardien passe **en premier** : sinon la Recherche dépenserait des crédits et chercherait un contenu interdit avant de savoir si on en a le droit.
 
+Deux portes d'entrée, **le même circuit** (Ch.8) :
+
+```
+navigateur ──HTTP/SSE──► api.py ────────┐
+                                        ├──► équipe (Gardien → … → Vérificateur)
+client MCP ──stdio────► mcp_server.py ──┘        │                     │
+(Claude Code…)                                   │ LLM                 │ recherche
+                                                 ▼                     ▼
+                          Gemini direct, ou passerelle LiteLLM    Tavily, ou serveur MCP `search`
+                          (Gemini → secours OpenRouter)            (search_server.py)
+```
+
 ## Qui utilise un LLM ?
 
 | Composant | LLM ? | Ce qui travaille vraiment | Fichier |
@@ -44,6 +56,7 @@ Tous les agents utilisent **le même modèle**. Ce qui les différencie : leurs 
 
 - **Conséquence** : ses défauts sont partagés. Si Gemini « sait » un fait par mémoire, la Recherche peut l'écrire en l'attribuant à une source qui ne le dit pas. C'est pourquoi le Vérificateur juge **par rapport aux sources récupérées**, pas par rapport à ce qu'il « sait ».
 - **Évolution possible** : grâce à l'injection, un modèle différent par agent se fait sans toucher aux agents.
+- **Ch.8** : si `LLM_GATEWAY_URL` est défini, `get_llm()` renvoie la passerelle LiteLLM au lieu de Gemini. Les agents ne voient aucune différence : ils parlent toujours à « un modèle ».
 
 ## Le dossier partagé (`TeamState`)
 
@@ -56,6 +69,7 @@ Tous les agents utilisent **le même modèle**. Ce qui les différencie : leurs 
 | `searches` | Recherche | évaluation |
 | `report` | Rédacteur (ou Gardien : message fixe) | Vérificateur |
 | `verdict` | Vérificateur (remis à `None` par le Rédacteur à chaque réécriture) | Superviseur |
+| `evidence` | Vérificateur : passages montrés au juge | évaluation (comprendre un rejet) |
 | `revisions` | Rédacteur | Superviseur |
 | `verification_error` | Vérificateur (seulement en cas de panne) | Superviseur |
 
@@ -99,6 +113,68 @@ page entière (raw_content, même crédit Tavily, plafond 50 000 car.)
 
 Mesuré (v2-dev, 60 passages, 24-25 nov.) : réécritures destructrices **7/11 → 3/9** (les 3 : prémisse fausse ; ailleurs 3/5 → 0/5) ; « approuvé mais faux » 5 → 2 ; juge OK stable. **Limites** : MiniLM lit 128 tokens ; « à » devient « a » ; la place de BM25 est parfois prise par une bibliographie ; prémisse fausse non résolue.
 
+**Réécriture ciblée (27 nov.)** : le verdict dit ce qui manque (« — manque : … ») et le Rédacteur ne retire **que** ce morceau, au lieu d'effacer toute la phrase. Chaque verdict est enregistré avec les passages vus par le juge (onglet `evidence`, liste `verdicts` dans l'évaluation), pour comprendre un rejet après coup. Mesuré (v2-dev, 60 passages) : réécritures destructrices **3/9 → 2/11** ; coût : « rejeté alors que jugé juste » 2 → 4.
+
+## MCP et passerelle LiteLLM (Ch.8)
+
+**MCP** (Model Context Protocol) = une prise standard : n'importe quel client (Claude Code, un autre agent) découvre nos outils et les appelle, sans code spécifique. SDK officiel `mcp>=2.3,<3` (la v2 a renommé `FastMCP` en `MCPServer`).
+
+| Brique | Rôle | Fichier |
+|---|---|---|
+| Serveur `research` | L'équipe entière comme **un seul outil** | `mcp_server.py` |
+| Serveur `search` | La recherche web comme service séparé | `search_server.py` |
+| Client MCP | Le Chercheur utilise ce serveur (`SEARCH_BACKEND=mcp`) | `mcp_backend`, `tools.py` |
+| Passerelle LiteLLM (optionnelle) | Bascule vers un modèle hors Google si Gemini tombe | `gateway/`, `llm.py` |
+
+### Serveur `research`
+
+| Choix | Pourquoi |
+|---|---|
+| **Un seul outil**, pas « chercher / rédiger / vérifier » | L'enchaînement est la garantie : avec des outils séparés, le client pourrait sauter le Gardien ou le Vérificateur |
+| Client MCP = utilisateur **non fiable** | Sa question passe par le Gardien, comme depuis le web |
+| Sortie **structurée** (`ResearchResult` : statut, rapport, sources, réécritures) | Le client reçoit un JSON typé, pas un texte à deviner ; même liste blanche que l'API (jamais le texte des pages) |
+| **Description de l'outil** = un prompt | Le LLM du client y lit quand appeler l'outil et comment présenter `rejected` / `no_sources` (« ne complète pas avec tes connaissances ») |
+| Annotations `read_only_hint`, `open_world_hint` | Le client sait que l'outil ne modifie rien et consulte le web |
+| Progression = **phrases fixes** (`PROGRESS`) | Montrer où en est le travail, jamais son contenu : le brouillon n'est pas vérifié, les pages viennent de l'extérieur |
+| Échec de la progression → simple avertissement | Un confort ne doit pas faire perdre la réponse |
+| Plantage → le SDK renvoie « Error executing tool research » **sans** le message interne | Le message peut contenir quota, projet ou clé ; vérifié par un test |
+| Fonction **synchrone** | Le SDK l'exécute dans un thread (`anyio.to_thread`) : le serveur reste réactif pendant ~30 s |
+| Outil annoncé **tout de suite**, équipe préparée **en arrière-plan** (`ThreadPoolExecutor`) | Connexion du client : 9,1 s → 1,9 s (une mesure chacun) |
+| Transport **stdio**, aucun `print()` | stdout transporte le protocole (JSON-RPC) ; les logs vont sur stderr |
+
+### Serveur `search` et client MCP
+
+- Le Chercheur ne sait plus **quel** moteur répond : il parle à un serveur. Le moteur réel est choisi côté serveur (`MCP_SEARCH_PROVIDER`, Tavily par défaut).
+- **Une connexion réutilisée** (portail anyio + verrou), fermée à la sortie (`atexit`) : sinon un serveur à démarrer par recherche.
+- Serveur mort → la connexion est fermée, la recherche suivante se reconnecte (**non testé** sur un vrai serveur tué).
+- Réponse d'un autre programme = non fiable : une source **sans URL** est écartée.
+- Le serveur **refuse** `SEARCH_BACKEND=mcp` : il se lancerait lui-même sans fin.
+- Pas `langchain-mcp-adapters` : il donnerait l'outil brut à l'agent ; on garde **notre** `web_search` (extraits tronqués, pages entières en artifact, plafond).
+- Prouvé : recherches réussies avec Tavily **interdit** dans le processus parent.
+
+### Passerelle LiteLLM
+
+```
+équipe ──"team"──► LiteLLM (127.0.0.1:4000) ──► Gemini flash-lite
+                                              └─ 503 / panne ─► secours OpenRouter (hors Google, gratuit)
+```
+
+| Réglage | Pourquoi |
+|---|---|
+| Un seul nom (`team`) côté équipe | LiteLLM choisit qui répond ; l'équipe n'a rien à changer |
+| `fallbacks: team → team-secours` | Un fournisseur différent : une panne Google ne touche pas le secours |
+| `allowed_fails: 2`, `cooldown_time: 60` | Après 2 échecs, Gemini est mis au repos 60 s : on ne paie plus la panne à chaque appel (~10 appels par question). Par défaut, LiteLLM ne met pas au repos un modèle **seul** dans son groupe |
+| Côté projet : `max_retries=0`, `timeout=100` | La passerelle réessaie déjà ; réessayer aussi ici multiplierait les appels |
+| Formulaires par **appel d'outil** (`GatewayChat`) | Forme testée sur Gemini **et** sur le secours |
+| LiteLLM **hors du projet**, version figée `1.106.0`, 2 clés seulement | Versions piégées sur PyPI (1.82.7, 1.82.8, 1.107.0) : figer, isoler, donner le minimum |
+| `turn_off_message_logging` | Pas de questions d'utilisateurs dans les journaux |
+
+Exercice de panne : un faux Gemini qui répond toujours 503 (`gateway/fake503.py`, modèle `team-panne`).
+
+Mesuré (30 nov., une exécution chacun) : question Ballon d'Or approuvée en 45,8 s avec Gemini coupé (13,1 s normalement) ; Gardien sur le secours 10/10 ; une fois Gemini au repos, ~1 s de détour par appel. Correctif né de ce test : le secours écrivait le mot « None » comme catégorie, le formulaire du Gardien l'accepte maintenant comme vide.
+
+**Limites** : secours essayé sur peu de cas (les évaluations utilisent Gemini en direct) ; lenteur du secours (9-13 s par étape) inexpliquée ; serveur MCP en local seulement (stdio), sans HTTP ni authentification.
+
 ## API et interface (Ch.6)
 
 | Route | Rôle |
@@ -126,10 +202,15 @@ Mesuré (v2-dev, 60 passages, 24-25 nov.) : réécritures destructrices **7/11 �
 | Vérificateur niveau 1 avant le LLM | URL inventée validée par erreur | `team.py` |
 | Nœud `no_sources` | Rapport inventé quand la recherche ne ramène rien | `route()`, `team.py` |
 | Panne du juge → « non vérifié » | Travail perdu sur un plantage | `team.py` |
-| `timeout=30, max_retries=2` (= 2 tentatives au total) | Attente réseau (503/504 Gemini) | `llm.py` |
+| `timeout=30, max_retries=2` (= 2 tentatives au total) ; via la passerelle : `timeout=100, max_retries=0` | Attente réseau (503/504 Gemini) | `llm.py` |
 | `MAX_PAGE_CHARS = 50 000` | Un PDF géant (459 passages, 43 s) | `retrieval.py` |
 | 10 questions / heure / IP | Abus, quota épuisé | `RateLimiter`, `api.py` |
 | `RECURSION_LIMIT = 30` | Bug de routage imprévu | `build_team`, `team.py` |
+| Un seul outil MCP | Client qui saute le Gardien ou le Vérificateur | `mcp_server.py` |
+| Erreurs MCP sans message interne | Fuite de clé ou de quota vers le client | SDK, testé dans `test_mcp_server.py` |
+| Source MCP sans URL écartée | Source impossible à citer ou contrôler | `mcp_backend`, `tools.py` |
+| Bascule LiteLLM + mise au repos | Panne de Gemini | `gateway/config.yaml` |
+| LiteLLM isolé et figé | Paquet piégé qui lirait le `.env` | dossier séparé |
 
 ## Observabilité
 
