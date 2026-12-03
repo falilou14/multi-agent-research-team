@@ -26,7 +26,7 @@ Détails, choix et limites : [ARCHITECTURE.md](ARCHITECTURE.md).
 
 | Brique | Rôle | Fichier |
 |---|---|---|
-| **Serveur MCP** `research` | L'équipe entière, utilisable depuis un client MCP (Claude Code...) : sortie structurée, annotations, outil annoncé pendant que l'équipe se prépare en arrière-plan | [mcp_server.py](src/multi_agent_research_team/mcp_server.py) |
+| **Serveur MCP** `research` | L'équipe entière, utilisable depuis un client MCP (Claude Code...) : sortie structurée, annotations, outil annoncé pendant que l'équipe se prépare en arrière-plan ; en stdio ou en HTTP protégé par jeton | [mcp_server.py](src/multi_agent_research_team/mcp_server.py) |
 | **Serveur MCP** `search` | La recherche web comme service séparé | [search_server.py](src/multi_agent_research_team/search_server.py) |
 | **Client MCP** | Le Chercheur utilise ce serveur (`SEARCH_BACKEND=mcp`), une connexion réutilisée | [tools.py](src/multi_agent_research_team/tools.py) |
 | **Passerelle LiteLLM** (optionnelle) | Bascule vers un modèle hors Google si Gemini tombe, avec mise au repos après plusieurs échecs | [gateway/](gateway/), [llm.py](src/multi_agent_research_team/llm.py) |
@@ -88,6 +88,7 @@ La CI (GitHub Actions, `.github/workflows/ci.yml`) exécute lint + format check 
 ```bash
 python -m uvicorn --factory multi_agent_research_team.api:build_app --port 8000   # interface web
 python -m multi_agent_research_team.mcp_server                                    # serveur MCP (stdio)
+MCP_TRANSPORT=http python -m multi_agent_research_team.mcp_server                 # serveur MCP (HTTP, 127.0.0.1:8001/mcp, MCP_HTTP_TOKEN requis)
 python -m multi_agent_research_team.evaluation --dataset v2-dev --runs 2          # évaluation
 ```
 

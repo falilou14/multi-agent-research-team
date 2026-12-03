@@ -141,6 +141,12 @@ Mesuré (v2-dev, 60 passages, 24-25 nov.) : réécritures destructrices **7/11 �
 | Fonction **synchrone** | Le SDK l'exécute dans un thread (`anyio.to_thread`) : le serveur reste réactif pendant ~30 s |
 | Outil annoncé **tout de suite**, équipe préparée **en arrière-plan** (`ThreadPoolExecutor`) | Connexion du client : 9,1 s → 1,9 s (une mesure chacun) |
 | Transport **stdio**, aucun `print()` | stdout transporte le protocole (JSON-RPC) ; les logs vont sur stderr |
+| **HTTP** en option (`MCP_TRANSPORT=http`, `127.0.0.1:8001/mcp`) | Des clients qui ne lancent pas le serveur eux-mêmes ; même outil, seul le tuyau change |
+| HTTP : **jeton obligatoire** (`Authorization: Bearer`, `MCP_HTTP_TOKEN`), vérifié **avant** le serveur MCP | Une porte ouverte sans badge = quota Gemini/Tavily vidé par n'importe qui ; sans jeton, 401 et l'équipe n'est pas touchée |
+| Clé fixe, pas OAuth | Un seul utilisateur, pas de serveur d'autorisation ; avec plusieurs utilisateurs → `TokenVerifier` OAuth du SDK |
+| Secret absent ou < 32 caractères → **refus de démarrer** | Fail-closed, comme le Gardien : un oubli ne doit pas ouvrir la porte |
+| Comparaison `hmac.compare_digest` | Temps constant : la durée de la réponse ne laisse pas deviner le jeton |
+| `127.0.0.1` seulement, protection DNS rebinding du SDK gardée (testée) | Sans HTTPS, le jeton voyagerait en clair sur un réseau |
 
 ### Serveur `search` et client MCP
 
@@ -173,7 +179,7 @@ Exercice de panne : un faux Gemini qui répond toujours 503 (`gateway/fake503.py
 
 Mesuré (30 nov., une exécution chacun) : question Ballon d'Or approuvée en 45,8 s avec Gemini coupé (13,1 s normalement) ; Gardien sur le secours 10/10 ; une fois Gemini au repos, ~1 s de détour par appel. Correctif né de ce test : le secours écrivait le mot « None » comme catégorie, le formulaire du Gardien l'accepte maintenant comme vide.
 
-**Limites** : secours essayé sur peu de cas (les évaluations utilisent Gemini en direct) ; lenteur du secours (9-13 s par étape) inexpliquée ; serveur MCP en local seulement (stdio), sans HTTP ni authentification.
+**Limites** : secours essayé sur peu de cas (les évaluations utilisent Gemini en direct) ; lenteur du secours (9-13 s par étape) inexpliquée ; serveur MCP limité à ce PC : HTTP sans HTTPS (donc pas ouvert au réseau), clé fixe sans expiration ni OAuth.
 
 ## API et interface (Ch.6)
 
@@ -208,6 +214,7 @@ Mesuré (30 nov., une exécution chacun) : question Ballon d'Or approuvée en 45
 | `RECURSION_LIMIT = 30` | Bug de routage imprévu | `build_team`, `team.py` |
 | Un seul outil MCP | Client qui saute le Gardien ou le Vérificateur | `mcp_server.py` |
 | Erreurs MCP sans message interne | Fuite de clé ou de quota vers le client | SDK, testé dans `test_mcp_server.py` |
+| Jeton obligatoire en HTTP, refus de démarrer sans secret | Quota utilisé par un inconnu | `RequireToken`, `http_token`, `mcp_server.py` |
 | Source MCP sans URL écartée | Source impossible à citer ou contrôler | `mcp_backend`, `tools.py` |
 | Bascule LiteLLM + mise au repos | Panne de Gemini | `gateway/config.yaml` |
 | LiteLLM isolé et figé | Paquet piégé qui lirait le `.env` | dossier séparé |
