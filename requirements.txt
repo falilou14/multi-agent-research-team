@@ -36,7 +36,7 @@ langchain-openai
 # Serveur MCP (Ch.8) -- SDK officiel du Model Context Protocol. Borné à la
 # v2 : le passage v1 -> v2 a cassé l'API (FastMCP renommé MCPServer, vu le
 # 30 nov.) ; une future v3 pourrait refaire pareil.
-mcp>=2.3,<3
+mcp>=2.4.0,<3
 
 # RAG hybride du Vérificateur (Ch.7) -- embeddings LOCAUX (gratuit, hors
 # ligne, pas de quota) via ONNX Runtime, sans PyTorch (~50 Mo au lieu de
